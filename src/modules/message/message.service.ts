@@ -10,6 +10,13 @@ interface SendConversationMessageInput {
     content: string;
 }
 
+interface MessageReceivedOrReadInput {
+    userId: string;
+    conversationId: string;
+    messageId: string;
+    event: 'received' | 'read';
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
     if(typeof value !== 'object' || value === null) return undefined;
     return value as Record<string, unknown>;
@@ -37,6 +44,20 @@ function isDuplicateClientMessageIdError(error: unknown): boolean {
     const constraint = asRecord(cause?.constraint);
 
     return constraint?.index === 'unique_sender_client_msg';
+}
+
+function isLaterMassage(
+    candidate: { createdAt: Date; id: string },
+    current: { createdAt: Date; id: string } | null
+): boolean {
+    if(!current) return true;
+
+    const candidateTime = candidate.createdAt.getTime();
+    const currentTime = current.createdAt.getTime();
+    
+    if(candidateTime !== currentTime) return candidateTime > currentTime;
+
+    return candidate.id.localeCompare(current.id) > 0;
 }
 
 @Injectable()
@@ -81,6 +102,23 @@ export class MessageService {
                     }
                 });
 
+                const recipients = await tx.conversationMember.findMany({
+                    where: {
+                        conversationId: dto.conversationId,
+                        userId: { not: dto.senderId }
+                    },
+                    select: { userId: true }
+                });
+                
+                if(recipients.length > 0) {
+                    await tx.messageReceipt.createMany({
+                        data: recipients.map((recipient) => ({
+                            messageId: message.id,
+                            userId: recipient.userId
+                        }))
+                    });
+                }
+
                 // Update conversation activity.
                 await tx.conversation.update({
                     where: { id: dto.conversationId },
@@ -121,6 +159,127 @@ export class MessageService {
             }
             throw error;
         }
+    }
+
+    async markMessageAsReceivedOrRead(dto: MessageReceivedOrReadInput) {
+        return this.withSerializableRetry(() => 
+            this.prisma.$transaction(async (tx) => {
+                const membership = await tx.conversationMember.findUnique({
+                    where: {
+                        conversationId_userId: {
+                            conversationId: dto.conversationId,
+                            userId: dto.userId
+                        }
+                    },
+                    select: {
+                        userId: true,
+                        lastDeliveredMessage: {
+                            select: { id: true, createdAt: true }
+                        },
+                        lastReadMessage: {
+                            select: { id: true, createdAt: true }
+                        }
+                    }
+                });
+
+                if(!membership) throw new ForbiddenException('You are not a member of this conversation.');
+
+                const message = await tx.message.findFirst({
+                    where: {
+                        id: dto.messageId,
+                        conversationId: dto.conversationId
+                    },
+                    select: {
+                        id: true,
+                        senderId: true,
+                        createdAt: true
+                    }
+                });
+
+                if(!message) throw new NotFoundException('Message not found in this conversation');
+
+                // A sender should not acknowledge their own message.
+                if(message.senderId === dto.userId) {
+                    throw new BadRequestException('Sender cannot acknowledge their own message');
+                }
+
+                const receipt = await tx.messageReceipt.findUnique({
+                    where: {
+                        messageId_userId: {
+                            messageId: dto.messageId,
+                            userId: dto.userId
+                        }
+                    }
+                });
+
+                if(!receipt) throw new NotFoundException('Receipt record does not exist for this message.');
+
+                const now = new Date();
+
+                // Update the individual message receipt.
+                const updatedReceipt = await tx.messageReceipt.update({
+                    where: {
+                        messageId_userId: {
+                            messageId: dto.messageId,
+                            userId: dto.userId
+                        }
+                    },
+                    data: dto.event === 'received'
+                        ? {
+                            deliveredAt: receipt.deliveredAt ?? now
+                        }
+                        : {
+                            // Reading necessarily implies delivery.
+                            deliveredAt: receipt.deliveredAt ?? now,
+                            readAt: receipt.readAt ?? now
+                        },
+                    select: {
+                        messageId: true,
+                        userId: true,
+                        deliveredAt: true,
+                        readAt: true
+                    }
+                });
+
+                // Advance the account-level delivery cursor.
+                const shouldAdvanceDeliveryCursor = isLaterMassage(message, membership.lastDeliveredMessage);
+                // A read acknowledgement also advances the read cursor.
+                const shouldAdvanceReadCursor = dto.event === 'read' && isLaterMassage(message, membership.lastReadMessage);
+
+                if(shouldAdvanceDeliveryCursor || shouldAdvanceReadCursor) {
+                    await tx.conversationMember.update({
+                        where: {
+                            conversationId_userId: {
+                                conversationId: dto.conversationId,
+                                userId: dto.userId
+                            }
+                        },
+                        data: {
+                            ...(shouldAdvanceDeliveryCursor ? { 
+                                    lastDeliveredMessageId: message.id,
+                                    lastDeliveredAt: now
+                                } 
+                                : {}),
+                            ...(shouldAdvanceReadCursor ? { 
+                                    lastReadMessageId: message.id,
+                                    lastReadAt: now
+                                } 
+                                : {})
+                        }
+                    });
+                }
+
+                return {
+                    receipt: updatedReceipt,
+                    conversationId: dto.conversationId,
+                    messageId: dto.messageId,
+                    userId: dto.userId,
+                    senderId: message.senderId
+                };
+            }, {
+                isolationLevel: Prisma.TransactionIsolationLevel.Serializable
+            })
+        );
     }
 
     async getConversationMessages(
@@ -187,5 +346,51 @@ export class MessageService {
             nextCursor,
             hasMore
         };
+    }
+
+    async getMessageReceipts(messageId: string, userId: string) {
+        
+        const message = await this.prisma.message.findUnique({
+            where: {
+                id: messageId
+            },
+            select: {
+                id: true,
+                conversationId: true
+            }
+        });
+
+        if(!message) throw new NotFoundException('Message not found');
+
+        // Only conversation members can read its receipts.
+        await this.conversationService.assertMember(message.conversationId, userId);
+
+        const receipts = await this.prisma.messageReceipt.findMany({
+            where: {
+                messageId
+            },
+            select: {
+                userId: true,
+                deliveredAt: true,
+                readAt: true
+            }
+        });
+        return receipts;
+    }
+
+    private async withSerializableRetry<T>(
+        operation: () => Promise<T>
+    ): Promise<T> {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                return await operation();
+            } catch(error) {
+                const isSerializableConflict = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
+                if (!isSerializableConflict || attempt === 2) {
+                    throw error;
+                }
+            }
+        }
+        throw new Error('Serializable transaction retry limit exceeded');
     }
 }

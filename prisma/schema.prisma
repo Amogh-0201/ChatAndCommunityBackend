@@ -58,6 +58,8 @@ model User {
   sentJoinRequets         ConversationJoinRequest[] @relation("JoinRequester")
   reviewedJoinRequests    ConversationJoinRequest[] @relation("JoinRequestReviewer")
 
+  messageReceipts MessageReceipt[]
+
   authSessions AuthSession[]
 }
 
@@ -97,13 +99,38 @@ model ConversationMember {
   role           ConversationRole @default(MEMBER)
   joinedAt       DateTime         @default(now())
 
-  conversation   Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Delivery receipt tracking
+  lastDeliveredMessageId String?
+  lastDeliveredAt        DateTime?
+
+  // read receipt tracking
+  lastReadMessageId String?
+  lastReadAt        DateTime?
+
+  conversation    Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastReadMessage Message?         @relation("LastReadMessage",fields:[conversationId, lastReadMessageId], references: [conversationId, id], onDelete: NoAction)
+  lastDeliveredMessage Message?   @relation("LastDeliveredMessage",fields:[conversationId, lastDeliveredMessageId], references: [conversationId, id], onDelete: NoAction)
 
   // A user can belong to a conversation only once
   @@id([conversationId, userId])
 
   @@index([userId, joinedAt])
+}
+
+model MessageReceipt {
+  messageId String
+  userId    String
+
+  deliveredAt DateTime?
+  readAt      DateTime?
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([userId, deliveredAt])
+  @@index([userId, readAt])
 }
 
 model ConversationJoinRequest {
@@ -142,8 +169,13 @@ model Message {
 
   sender     User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Restrict)
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-
   
+  lastReadBy ConversationMember[] @relation("LastReadMessage")
+  lastDeliveredTo ConversationMember[] @relation("LastDeliveredMessage")
+
+  receipts MessageReceipt[]
+  
+  @@unique([conversationId, id])
   @@index([senderId, createdAt])
   @@index([conversationId, createdAt])
   @@unique([senderId, clientMessageId], map: "unique_sender_client_msg") // Ensure that the same clientMessageId is not used twice for the same message

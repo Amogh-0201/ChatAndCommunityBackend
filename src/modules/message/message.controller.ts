@@ -24,4 +24,13 @@ export class MessageController {
   ) {
     return this.messageService.getConversationMessages(conversationId, req.user.id, limit, cursor);
   }
+
+  @Get('messages/:messageId/receipts')
+  getMessageReceipts(
+    @Req() req: AuthenticatedRequest,
+    @Param('messageId', ParseUUIDPipe) messageId: string
+  ) {
+    return this.messageService.getMessageReceipts(messageId, req.user.id);
+  }
+
 }

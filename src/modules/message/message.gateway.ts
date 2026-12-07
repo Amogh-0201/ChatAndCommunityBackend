@@ -11,6 +11,7 @@ import { SocketSessionRegistry } from '../auth/socket-session-registry.service';
 import { SocketAuthUser } from '../auth/types/socket-auth-user';
 import { ConversationService } from '../conversation/conversation.service';
 import { ConversationRoomDto } from './dto/conversation-room.dto';
+import { ReceivedOrReadMessageDto } from './dto/received-or-read-message.dto';
 
 
 type AccessTokenPayload = {
@@ -374,12 +375,28 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
             }
 
             this.logger.error('[WS] message:send failed:', error);
-            
+
             return {
                 ok: false,
                 error: 'Unable to send message',
             };
         }
+    }
+
+    @SubscribeMessage('message:received')
+    async handleMessageReceived(
+        @ConnectedSocket() client: Socket,
+        @MessageBody() data: ReceivedOrReadMessageDto
+    ) {
+        return this.handleReceiptEvent(client, data, 'received');
+    }
+
+    @SubscribeMessage('message:read')
+    async handleMessageRead(
+        @ConnectedSocket() client: Socket,
+        @MessageBody() data: ReceivedOrReadMessageDto
+    ) {
+        return this.handleReceiptEvent(client, data, 'read');
     }
 
     @SubscribeMessage('presence:get-snapshot')
@@ -505,5 +522,57 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
         );
 
         client.emit('presence:snapshot', { onlineUserIds });
+    }
+
+    private async handleReceiptEvent(
+        client: Socket,
+        data: ReceivedOrReadMessageDto,
+        event: 'received' | 'read'
+    ) {
+        const authUser = client.data.authUser as SocketAuthUser;
+
+        try {
+            const result = await this.messageService.markMessageAsReceivedOrRead({
+                userId: authUser.id,
+                conversationId: data.conversationId,
+                messageId: data.messageId,
+                event
+            });
+
+            const socketEvent = event === 'received' ? 'message:delivered' : 'message:read';
+
+            const payload = {
+                conversationId: result.conversationId,
+                messageId: result.messageId,
+                userId: result.userId,
+                deliveredAt: result.receipt.deliveredAt,
+                readAt: result.receipt.readAt
+            };
+
+            // Notify the sender's connected devices.
+            this.server.to(`user:${result.senderId}`).emit(socketEvent, payload);
+
+            // Synchronize the recipient's other devices, excluding this socket.
+            client.to(`user:${authUser.id}`).emit(socketEvent, payload);
+
+            return {
+                ok: true,
+                ...payload
+            };
+        } catch(error) {
+            if(error instanceof HttpException) {
+                return {
+                    ok: false,
+                    error: error.message
+                };
+            }
+
+            this.logger.error(`Failed to handle message receipt event: ${event}`, error);
+
+            return {
+                ok: false,
+                error: 'Unable to process message receipt'
+            };
+        }
     }
 }
