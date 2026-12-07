@@ -136,6 +136,8 @@ model Message {
   senderId       String
   conversationId String
 
+  clientMessageId String // expect <ms-timestamp>-<uuid>
+
   createdAt  DateTime @default(now())
 
   sender     User     @relation("SentMessages", fields: [senderId], references: [id], onDelete: Restrict)
@@ -144,6 +146,7 @@ model Message {
   
   @@index([senderId, createdAt])
   @@index([conversationId, createdAt])
+  @@unique([senderId, clientMessageId], map: "unique_sender_client_msg") // Ensure that the same clientMessageId is not used twice for the same message
 }
 
 model AuthSession {

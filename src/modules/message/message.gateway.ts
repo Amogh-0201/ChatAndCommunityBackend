@@ -337,9 +337,10 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
 
         try {
             // Persist the message after checking membership.
-            const message = await this.messageService.sendToConversation({
+            const {message, isDuplicate} = await this.messageService.sendToConversation({
                 senderId: authUser.id,
                 conversationId: data.conversationId,
+                clientMessageId: data.clientMessageId,
                 content: data.content
             });
 
@@ -361,7 +362,8 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
 
             return  {
                 ok: true,
-                message
+                message,
+                isDuplicate
             };
         } catch(error) {
             if(error instanceof HttpException) {
@@ -370,7 +372,9 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
                     error: error.message
                 };
             }
+
             this.logger.error('[WS] message:send failed:', error);
+            
             return {
                 ok: false,
                 error: 'Unable to send message',

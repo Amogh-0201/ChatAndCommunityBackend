@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../lib/database/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
 import { ConversationService } from '../conversation/conversation.service';
@@ -6,7 +6,37 @@ import { ConversationService } from '../conversation/conversation.service';
 interface SendConversationMessageInput {
     senderId: string;
     conversationId: string;
+    clientMessageId: string;
     content: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+    if(typeof value !== 'object' || value === null) return undefined;
+    return value as Record<string, unknown>;
+}
+
+function isDuplicateClientMessageIdError(error: unknown): boolean {
+    
+    if(!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') return false;
+
+    const target = error.meta?.target;
+
+    // Standard Prisma engine returns an array of schema field names
+    if(Array.isArray(target)) {
+        return target.includes('senderId') && target.includes('clientMessageId');
+    }
+
+    // Prisma PostgreSQL driver adapters may return the constraint name string
+    if(typeof target === 'string') {
+        if(target.includes('unique_sender_client_msg')) return true;
+    }
+
+    // Prisma's PostgreSQL driver adapter nests the index under the adapter error cause.
+    const adapterError = asRecord(error.meta?.driverAdapterError);
+    const cause = asRecord(adapterError?.cause);
+    const constraint = asRecord(cause?.constraint);
+
+    return constraint?.index === 'unique_sender_client_msg';
 }
 
 @Injectable()
@@ -38,12 +68,14 @@ export class MessageService {
                     data: {
                         senderId: dto.senderId,
                         conversationId: dto.conversationId,
+                        clientMessageId: dto.clientMessageId,
                         content: dto.content
                     },
                     select: {
                         id: true,
                         senderId: true,
                         conversationId: true,
+                        clientMessageId: true,
                         content: true,
                         createdAt: true
                     }
@@ -56,9 +88,34 @@ export class MessageService {
                 });
 
                 //console.log(message);
-                return message;
+                return {
+                    message,
+                    isDuplicate: false
+                };
             });
         } catch(error) {
+            if(isDuplicateClientMessageIdError(error)) {
+                const existingMessage = await this.prisma.message.findUniqueOrThrow({
+                    where: {
+                        senderId_clientMessageId: {
+                            senderId: dto.senderId,
+                            clientMessageId: dto.clientMessageId
+                        }
+                    }
+                });
+
+                if (
+                    existingMessage.conversationId !== dto.conversationId ||
+                    existingMessage.content !== dto.content
+                ) {
+                    throw new ConflictException('Idempotency key was already used with a different payload');
+                }
+
+                return {
+                    message: existingMessage,
+                    isDuplicate: true
+                };
+            }
             if(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
                 throw new NotFoundException('Sender or conversation does not exist');
             }
