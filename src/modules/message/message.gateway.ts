@@ -218,7 +218,7 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
         // sync the messages for this user on this socket connection
         try {
             const syncedMessages = await this.messageService.syncAllMessages(authUser.id);
-            this.server.to(`user:${authUser.id}`).emit('messages:synced', syncedMessages);
+            client.to(`user:${authUser.id}`).emit('message:synced', syncedMessages);
         } catch(error) {
             this.logger.error('Failed to sync messages on socket connection', error);
         }
@@ -278,7 +278,7 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
 
         try {
             const syncedMessages = await this.messageService.syncAllMessages(authUser.id);
-            client.to(`user:${authUser.id}`).emit('messages:synced', syncedMessages);
+            client.to(`user:${authUser.id}`).emit('message:synced', syncedMessages);
             return {
                 ok: true,
                 syncedMessages
