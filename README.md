@@ -744,17 +744,17 @@ A registered user can log in, start a direct or group conversation, send and rec
 
 ## Phase 2.2 — Recovery and delivery semantics
 
-- [ ] Define the meaning of _accepted_, _persisted_, _delivered_ and _read_.
-- [ ] Add client-generated message IDs or idempotency keys to prevent duplicates on retries.
-- [ ] Provide message acknowledgements with clear success/error semantics.
-- [ ] Design reconnection synchronization to fetch messages missed while offline.
-- [ ] Handle retries, duplicate submissions and temporary instance failures.
+- [x] Define the meaning of _accepted_, _persisted_, _delivered_ and _read_.
+- [x] Add client-generated message IDs or idempotency keys to prevent duplicates on retries.
+- [x] Provide message acknowledgements with clear success/error semantics.
+- [x] Design reconnection synchronization to fetch messages missed while offline.
+- [x] Handle retries, duplicate submissions and temporary instance failures.
 
 ## Phase 2.3 — History and read-state improvements
 
-- [ ] Add cursor-based message pagination and the necessary database indexes.
-- [ ] Implement delivered/read receipts with appropriate authorization.
-- [ ] Make receipt updates safe to repeat.
+- [x] Add cursor-based message pagination and the necessary database indexes.
+- [x] Implement delivered/read receipts with appropriate authorization.
+- [x] Make receipt updates safe to repeat.
 - [ ] Add tests for concurrent sends, reconnects, duplication and out-of-order arrivals.
 
 ### V2 exit criteria

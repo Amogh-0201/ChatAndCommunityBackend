@@ -215,6 +215,14 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
 
         client.data.presenceHeartbeatTimer = heartbeatTimer;
 
+        // sync the messages for this user on this socket connection
+        try {
+            const syncedMessages = await this.messageService.syncAllMessages(authUser.id);
+            this.server.to(`user:${authUser.id}`).emit('messages:synced', syncedMessages);
+        } catch(error) {
+            this.logger.error('Failed to sync messages on socket connection', error);
+        }
+
         // Send the connecting socket the current presence of its peers.
         try {
             await this.sendPresenceSnapshot(client, authUser.id);
@@ -260,6 +268,34 @@ export class MessageGateway implements OnGatewayInit, OnModuleDestroy {
             this.logger.error('Failed to unregister disconnected socket', error);
         }
         
+    }
+
+    @SubscribeMessage('message:sync')
+    async handleSyncMessages(
+        @ConnectedSocket() client: Socket
+    ) {
+        const authUser = client.data.authUser as SocketAuthUser;
+
+        try {
+            const syncedMessages = await this.messageService.syncAllMessages(authUser.id);
+            client.to(`user:${authUser.id}`).emit('messages:synced', syncedMessages);
+            return {
+                ok: true,
+                syncedMessages
+            };
+        } catch(error) {
+            if(error instanceof HttpException) {
+                return {
+                    ok: false,
+                    error: error.message
+                };
+            }
+            this.logger.error('Failed to sync messages on request', error);
+            return {
+                ok: false,
+                error: 'Unable to sync messages'
+            };
+        }
     }
 
     @SubscribeMessage('conversation:join')

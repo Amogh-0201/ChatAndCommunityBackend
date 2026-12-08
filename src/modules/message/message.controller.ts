@@ -33,4 +33,9 @@ export class MessageController {
     return this.messageService.getMessageReceipts(messageId, req.user.id);
   }
 
+  @Get('messages/sync')
+  syncAllMessages(@Req() req: AuthenticatedRequest) {
+    return this.messageService.syncAllMessages(req.user.id);
+  }
+
 }

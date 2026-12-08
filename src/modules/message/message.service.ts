@@ -378,6 +378,70 @@ export class MessageService {
         return receipts;
     }
 
+    async syncAllMessages(userId: string) {
+        
+        const conversations = await this.prisma.conversationMember.findMany({
+            where: {
+                userId
+            },
+            select: {
+                conversationId: true,
+                lastDeliveredMessage: {
+                    select: { createdAt: true }
+                },
+                lastDeliveredMessageId: true,
+                lastReadMessageId: true
+            }
+        });
+
+        if(conversations.length === 0) return [];
+
+        const results = conversations.map(async (conversation) => {
+
+            const lastDeliveredMessage = conversation.lastDeliveredMessage;
+
+            const messages = await this.prisma.message.findMany({
+                where: {
+                    conversationId: conversation.conversationId,
+                    ...(lastDeliveredMessage && {
+                        OR: [
+                            {
+                                createdAt: {
+                                    gt: lastDeliveredMessage.createdAt
+                                }
+                            },
+                            {
+                                createdAt: lastDeliveredMessage.createdAt,
+                                id: {
+                                    gt: conversation.lastDeliveredMessageId!
+                                }
+                            }
+                        ]
+                    })
+                },
+                select: {
+                    id: true,
+                    senderId: true,
+                    content: true,
+                    createdAt: true
+                },
+                orderBy: [
+                    { createdAt: 'asc' },
+                    { id: 'asc' }
+                ]
+            });
+
+            return {
+                conversationId: conversation.conversationId,
+                messages,
+                lastDeliveredMessageId: conversation.lastDeliveredMessageId,
+                lastReadMessageId: conversation.lastReadMessageId
+            }
+        });
+
+        return Promise.all(results);
+    }
+
     private async withSerializableRetry<T>(
         operation: () => Promise<T>
     ): Promise<T> {
